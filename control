@@ -6,4 +6,4 @@ Description: what's 9+10?
 Maintainer: pisknk
 Author: pisknk
 Section: Tweaks
-Depends: mobilesubstrate, firmware (>= 16.0)
+Depends: mobilesubstrate, firmware (>= 15.0)

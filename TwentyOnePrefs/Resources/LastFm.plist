@@ -1,0 +1,137 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>items</key>
+	<array>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>footerText</key>
+			<string>Scrobbles played tracks to your Last.fm account directly from Apple Music.</string>
+			<key>label</key>
+			<string>Last.fm Scrobbling</string>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>com.pisknk.twentyone.prefsChanged</string>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>defaults</key>
+			<string>com.pisknk.twentyone</string>
+			<key>key</key>
+			<string>lastFmEnabled</string>
+			<key>label</key>
+			<string>Enable Scrobbling</string>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>com.pisknk.twentyone.prefsChanged</string>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>defaults</key>
+			<string>com.pisknk.twentyone</string>
+			<key>key</key>
+			<string>lastFmShowBadge</string>
+			<key>label</key>
+			<string>Show Countdown Badge</string>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>com.pisknk.twentyone.prefsChanged</string>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>defaults</key>
+			<string>com.pisknk.twentyone</string>
+			<key>key</key>
+			<string>lastFmNowPlayingEnabled</string>
+			<key>label</key>
+			<string>Update Now Playing Status</string>
+		</dict>
+		<dict>
+			<key>action</key>
+			<string>lastFmAuthAction:</string>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>id</key>
+			<string>lastFmAuthButton</string>
+			<key>label</key>
+			<string>Log In with Last.fm</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>footerText</key>
+			<string>Minimum playback percentage before scrobbling (hard minimum: 20%).</string>
+			<key>label</key>
+			<string>Scrobble Threshold</string>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>com.pisknk.twentyone.prefsChanged</string>
+			<key>cell</key>
+			<string>PSSliderCell</string>
+			<key>default</key>
+			<real>0.5</real>
+			<key>defaults</key>
+			<string>com.pisknk.twentyone</string>
+			<key>key</key>
+			<string>lastFmThreshold</string>
+			<key>max</key>
+			<real>1.0</real>
+			<key>min</key>
+			<real>0.2</real>
+			<key>showValue</key>
+			<true/>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>footerText</key>
+			<string>Prevent specific artists or albums from being scrobbled to Last.fm.</string>
+			<key>label</key>
+			<string>Blacklist</string>
+		</dict>
+		<dict>
+			<key>action</key>
+			<string>openArtistsBlacklist:</string>
+			<key>cell</key>
+			<string>PSLinkCell</string>
+			<key>id</key>
+			<string>blacklistArtistsLink</string>
+			<key>label</key>
+			<string>Artists</string>
+		</dict>
+		<dict>
+			<key>action</key>
+			<string>openAlbumsBlacklist:</string>
+			<key>cell</key>
+			<string>PSLinkCell</string>
+			<key>id</key>
+			<string>blacklistAlbumsLink</string>
+			<key>label</key>
+			<string>Albums</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+		</dict>
+		<dict>
+			<key>action</key>
+			<string>flushOfflineQueueAction:</string>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>label</key>
+			<string>Flush Offline Scrobbles</string>
+		</dict>
+	</array>
+	<key>title</key>
+	<string>Last.fm</string>
+</dict>
+</plist>

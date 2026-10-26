@@ -118,10 +118,29 @@ static UIImage * _Nullable tj_findSelectedArtworkInRootView(UIView *root) {
     return nil;
 }
 
+void tj_withTintFade(UIView *view, void (^changes)(void)) {
+    if (!changes) return;
+    if (!view.window || !prefBool(@"tintFadeAnimation", YES)) {
+        tj_abLog(@"  tint applied at once (%@)", !view ? @"no view" : !view.window ? @"view not on screen" : @"fade setting off");
+        changes();
+        return;
+    }
+    tj_abLog(@"  tint cross-fading on %@ (on screen)", NSStringFromClass(view.class));
+    [UIView transitionWithView:view
+                      duration:0.45
+                       options:UIViewAnimationOptionTransitionCrossDissolve | UIViewAnimationOptionAllowUserInteraction |
+                               UIViewAnimationOptionAllowAnimatedContent | UIViewAnimationOptionCurveEaseInOut
+                    animations:changes
+                    completion:nil];
+}
+
 static void tj_applyEarlyTintToVC(UIViewController *detailVC, UIColor *dom) {
     if (!detailVC || !dom) return;
     CGFloat domSat = 0;
-    if ([dom getHue:NULL saturation:&domSat brightness:NULL alpha:NULL] && domSat < 0.06f) return;
+    if ([dom getHue:NULL saturation:&domSat brightness:NULL alpha:NULL] && domSat < 0.06f) {
+        tj_abLog(@"early tint skipped: grey colour %@ (header decides)", tj_abColor(dom, nil));
+        return;
+    }
     UIColor *listSurface = tj_listSurfaceFromDominant(dom);
     UIColor *fg = tj_albumDetailForeground(dom, listSurface);
     _albumDetailDominantColor = dom;
@@ -133,14 +152,18 @@ static void tj_applyEarlyTintToVC(UIViewController *detailVC, UIColor *dom) {
     objc_setAssociatedObject(detailVC, kTJCachedDominantKey, dom, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 
     BOOL jamShell = tj_colorLuminance(listSurface) < 0.74;
-    detailVC.overrideUserInterfaceStyle =
-        jamShell ? UIUserInterfaceStyleDark
-                 : (colorIsLight(dom) ? UIUserInterfaceStyleLight : UIUserInterfaceStyleDark);
+    tj_abLog(@"early tint: dom=%@ surface=%@ style=%@ before: %@", tj_abColor(dom, nil), tj_abColor(listSurface, nil),
+             jamShell ? @"dark" : (colorIsLight(dom) ? @"light" : @"dark"), tj_abDescribeVC(detailVC));
+    tj_withTintFade(detailVC.isViewLoaded ? detailVC.view : nil, ^{
+        detailVC.overrideUserInterfaceStyle =
+            jamShell ? UIUserInterfaceStyleDark
+                     : (colorIsLight(dom) ? UIUserInterfaceStyleLight : UIUserInterfaceStyleDark);
 
-    if (detailVC.isViewLoaded && detailVC.view) {
-        detailVC.view.backgroundColor = listSurface;
-        tj_paintDetailBodyNow(detailVC, listSurface);
-    }
+        if (detailVC.isViewLoaded && detailVC.view) {
+            detailVC.view.backgroundColor = listSurface;
+            tj_paintDetailBodyNow(detailVC, listSurface);
+        }
+    });
 }
 
 void tj_prepareDetailVCTintBeforePush(UINavigationController *nav, UIViewController *detailVC) {
@@ -148,8 +171,10 @@ void tj_prepareDetailVCTintBeforePush(UINavigationController *nav, UIViewControl
     if (!prefBool(@"enabled", YES) || !prefBool(@"albumDetailEnabled", YES)) return;
 
     UIColor *dom = objc_getAssociatedObject(detailVC, kTJCachedDominantKey);
+    NSString *source = dom ? @"cached" : nil;
     if (!dom) {
         dom = tj_recentTappedDominantColor();
+        if (dom) source = @"tapped artwork";
     }
     if (!dom && nav) {
         UIViewController *sourceVC = nav.topViewController;
@@ -159,10 +184,12 @@ void tj_prepareDetailVCTintBeforePush(UINavigationController *nav, UIViewControl
                 CGFloat sat = prefFloat(@"albumSaturation", 1.52);
                 CGFloat bri = prefFloat(@"albumBrightness", 0.75);
                 dom = dominantColorFromImage(img, sat, bri);
+                if (dom) source = @"selected artwork on the previous page";
             }
         }
     }
 
+    tj_abLog(@"before push: colour %@ from %@", tj_abColor(dom, nil), source ?: @"nowhere (no early tint)");
     if (dom) {
         tj_applyEarlyTintToVC(detailVC, dom);
     }
@@ -171,10 +198,13 @@ void tj_prepareDetailVCTintBeforePush(UINavigationController *nav, UIViewControl
 void tj_prepareDetailVCTintOnWillAppear(UIViewController *detailVC) {
     if (!detailVC || !tj_surfaceVCIsAlbumDetailFamily(detailVC)) return;
     if (!prefBool(@"enabled", YES) || !prefBool(@"albumDetailEnabled", YES)) return;
+    tj_abPageOpening(detailVC, detailVC.navigationController, @"viewWillAppear");
 
     UIColor *dom = objc_getAssociatedObject(detailVC, kTJCachedDominantKey);
+    NSString *source = dom ? @"cached" : nil;
     if (!dom) {
         dom = tj_recentTappedDominantColor();
+        if (dom) source = @"tapped artwork";
     }
     if (!dom) {
         UINavigationController *nav = detailVC.navigationController;
@@ -191,16 +221,20 @@ void tj_prepareDetailVCTintOnWillAppear(UIViewController *detailVC) {
                     CGFloat sat = prefFloat(@"albumSaturation", 1.52);
                     CGFloat bri = prefFloat(@"albumBrightness", 0.75);
                     dom = dominantColorFromImage(img, sat, bri);
+                    if (dom) source = @"selected artwork on the previous page";
                 }
             }
         }
     }
 
+    tj_abLog(@"viewWillAppear: colour %@ from %@; %@", tj_abColor(dom, nil), source ?: @"nowhere",
+             tj_abDescribeVC(detailVC));
     if (dom) {
         tj_applyEarlyTintToVC(detailVC, dom);
     } else {
         if (detailVC.isViewLoaded && detailVC.view) {
             detailVC.view.backgroundColor = [UIColor systemBackgroundColor];
+            tj_abLog(@"  no colour yet: page background set to system background");
         }
     }
 }
@@ -229,6 +263,7 @@ void tj_detailSurfaceVCHandoffIfLeaving(UIViewController *vc) {
             tj_setThemeOwnerVC(nil);
         }
     }
+    tj_abLog(@"page leaving: %@", NSStringFromClass(vc.class));
     vc.overrideUserInterfaceStyle = UIUserInterfaceStyleUnspecified;
 }
 
@@ -835,6 +870,122 @@ void tj_paintDetailBodyNow(UIViewController *vc, UIColor *listSurface) {
     if (!vc || !vc.isViewLoaded || !vc.view || !listSurface) return;
     vc.view.backgroundColor = listSurface;
     tj_paintBodyTreeNow(vc.view, listSurface, 0);
+    tj_tintLoadingViews(vc, listSurface);
+}
+
+static Class tj_loadingViewClass(void) {
+    static Class cls;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ cls = NSClassFromString(@"_TtC16MusicApplication11LoadingView"); });
+    return cls;
+}
+
+static void tj_tintLoadingViewsIn(UIView *v, UIColor *surface, Class cls, int depth) {
+    if (depth > 6) return;
+    if ([v isKindOfClass:cls]) {
+        if (![v.backgroundColor isEqual:surface]) {
+            v.backgroundColor = surface;
+            tj_abLog(@"loading view given page colour %@", tj_abColor(surface, nil));
+        }
+        tj_loadingViewDecorate(v, YES);
+        return;
+    }
+    for (UIView *s in v.subviews) tj_tintLoadingViewsIn(s, surface, cls, depth + 1);
+}
+
+void tj_tintLoadingViews(UIViewController *vc, UIColor *surface) {
+    Class cls = tj_loadingViewClass();
+    if (!cls || !vc.isViewLoaded || !surface) return;
+    tj_tintLoadingViewsIn(vc.view, surface, cls, 0);
+}
+
+static const void *kTJLoadingDecorKey = &kTJLoadingDecorKey;
+static const void *kTJLoadingHiddenKey = &kTJLoadingHiddenKey;
+
+@interface TJLoadingDecor : UIView
+@property(nonatomic, strong) UIActivityIndicatorView *spinner;
+@property(nonatomic, strong) UILabel *label;
+@end
+
+@implementation TJLoadingDecor
+- (instancetype)initWithFrame:(CGRect)frame {
+    if ((self = [super initWithFrame:frame])) {
+        self.userInteractionEnabled = NO;
+        _spinner = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
+        _spinner.color = UIColor.secondaryLabelColor;
+        [_spinner startAnimating];
+        [self addSubview:_spinner];
+        _label = [UILabel new];
+        _label.font = [UIFont systemFontOfSize:15.0 weight:UIFontWeightRegular];
+        _label.textColor = UIColor.secondaryLabelColor;
+        _label.textAlignment = NSTextAlignmentCenter;
+        Class cls = tj_loadingViewClass();
+        NSBundle *bundle = cls ? [NSBundle bundleForClass:cls] : nil;
+        NSString *text = [bundle localizedStringForKey:@"LOADING_TITLE_UPPERCASE" value:nil table:nil];
+        if (!text.length || [text isEqualToString:@"LOADING_TITLE_UPPERCASE"]) text = @"LOADING";
+        _label.text = text;
+        [self addSubview:_label];
+    }
+    return self;
+}
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGRect b = self.bounds;
+    CGSize s = self.spinner.intrinsicContentSize;
+    CGSize l = [self.label sizeThatFits:CGSizeMake(b.size.width - 40.0, 40.0)];
+    CGFloat gap = 8.0, total = s.height + gap + l.height;
+    CGFloat top = round(CGRectGetMidY(b) - total / 2.0);
+    self.spinner.frame = CGRectMake(round(CGRectGetMidX(b) - s.width / 2.0), top, s.width, s.height);
+    self.label.frame = CGRectMake(20.0, top + s.height + gap, b.size.width - 40.0, ceil(l.height));
+    if (!self.spinner.isAnimating) [self.spinner startAnimating];
+}
+@end
+
+void tj_loadingViewDecorate(UIView *loadingView, BOOL on) {
+    if (!loadingView) return;
+    TJLoadingDecor *decor = objc_getAssociatedObject(loadingView, kTJLoadingDecorKey);
+    if (!on) {
+        if (!decor) return;
+        [decor removeFromSuperview];
+        objc_setAssociatedObject(loadingView, kTJLoadingDecorKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        NSHashTable *hidden = objc_getAssociatedObject(loadingView, kTJLoadingHiddenKey);
+        for (UIView *s in hidden) s.alpha = 1.0;
+        objc_setAssociatedObject(loadingView, kTJLoadingHiddenKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return;
+    }
+    if (!decor) {
+        decor = [[TJLoadingDecor alloc] initWithFrame:loadingView.bounds];
+        decor.alpha = 0.0;
+        objc_setAssociatedObject(loadingView, kTJLoadingDecorKey, decor, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [loadingView addSubview:decor];
+        [UIView animateWithDuration:0.2 delay:0 options:UIViewAnimationOptionAllowUserInteraction
+                         animations:^{ decor.alpha = 1.0; } completion:nil];
+    } else if (decor.superview != loadingView) {
+        [loadingView addSubview:decor];
+    } else if (loadingView.subviews.lastObject != decor) {
+        [loadingView bringSubviewToFront:decor];
+    }
+    if (!CGRectEqualToRect(decor.frame, loadingView.bounds)) decor.frame = loadingView.bounds;
+    NSHashTable *hidden = objc_getAssociatedObject(loadingView, kTJLoadingHiddenKey);
+    if (!hidden) {
+        hidden = [NSHashTable weakObjectsHashTable];
+        objc_setAssociatedObject(loadingView, kTJLoadingHiddenKey, hidden, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    for (UIView *s in loadingView.subviews) {
+        if (s == decor || s.alpha == 0.0) continue;
+        s.alpha = 0.0;
+        [hidden addObject:s];
+    }
+}
+
+UIColor *tj_loadingViewSurface(UIView *loadingView) {
+    if (!prefBool(@"enabled", YES) || !prefBool(@"albumDetailEnabled", YES)) return nil;
+    UIViewController *vc = tj_albumSurfaceViewController(loadingView);
+    if (!vc || !tj_surfaceVCIsAlbumDetailFamily(vc) || !objc_getAssociatedObject(vc, kTJTintedKey)) return nil;
+    UIColor *dom = objc_getAssociatedObject(vc, kTJCachedDominantKey);
+    if ([dom isKindOfClass:[UIColor class]]) return tj_listSurfaceFromDominant(dom);
+    UIColor *bg = vc.isViewLoaded ? vc.view.backgroundColor : nil;
+    return CGColorGetAlpha(bg.CGColor) > 0.99 ? bg : nil;
 }
 
 void tj_paintListScrollSurface(UIScrollView *sv, UIColor *listSurface, UIColor *fg) {

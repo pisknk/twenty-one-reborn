@@ -14,4 +14,9 @@ NSString * _Nullable prefString(NSString *key, NSString * _Nullable def);
 id _Nullable prefValue(NSString *key);
 void prefSetObject(NSString *key, id _Nullable value);
 
+BOOL tj_iOSAtLeast(NSInteger major);
+BOOL tj_supportsLockScreenCover(void);
+BOOL tj_supportsLockClock(void);
+BOOL tj_debugLoggingEnabled(void);
+
 NS_ASSUME_NONNULL_END

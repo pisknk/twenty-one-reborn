@@ -17,22 +17,30 @@ jobs:
 
     - name: setup theos
       run: |
+        # install theos dependencies using brew
         brew install make ldid
 
+        # set PATH to use brew's GNU make
         echo "$(brew --prefix make)/libexec/gnubin" >> $GITHUB_PATH
 
+        # set theos environment variables for the later steps
         export THEOS=$HOME/theos
         echo "THEOS=$THEOS" >> $GITHUB_ENV
         echo "$THEOS/bin" >> $GITHUB_PATH
 
+        # clone theos
         git clone --recursive --quiet https://github.com/theos/theos.git $THEOS
 
+        # setup frameworks directory
         mkdir -p $THEOS/lib
 
     - name: setup ios sdk
       run: |
         export THEOS=$HOME/theos
 
+        # note: the makefile targets iphone:clang:16.2:16.0 locally, but the
+        # closest sdk published by theos/sdks is 16.5 - the build steps below
+        # override TARGET accordingly (deployment floor stays 16.0)
         git clone --quiet -n --depth=1 --filter=tree:0 https://github.com/theos/sdks/
         cd sdks
         git sparse-checkout set --no-cone iPhoneOS16.5.sdk
@@ -42,17 +50,25 @@ jobs:
         cd ..
         rm -rf sdks
 
+        # verify sdk installation
         ls -la $THEOS/sdks/
 
     - name: update version from run number
       run: |
         cd $GITHUB_WORKSPACE
 
+        # append the run number to whatever version is already committed in
+        # control, so CI builds always rank above the last tagged release
+        # instead of a hardcoded "1.0.X" looking like a downgrade from it
         BASE_VERSION="$(sed -n 's/^Version: //p' control)"
         VERSION="${BASE_VERSION}.${{ github.run_number }}"
 
+        # update control file (macos uses different sed syntax)
         sed -i '' "s/^Version: .*/Version: $VERSION/" control
+        # the settings page shows it under "View source on GitHub"
+        /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" TwentyOnePrefs/Resources/Info.plist
 
+        # verify change
         echo "Updated version to: $VERSION"
         grep "^Version:" control
 
@@ -63,8 +79,11 @@ jobs:
         cd $GITHUB_WORKSPACE
         mkdir -p artifacts
 
+        # rootless jailbreaks (Dopamine, palera1n rootless)
+        # theos names/labels the deb from the control file's Architecture
+        # field, so each variant sets it explicitly before building
         sed -i '' "s/^Architecture: .*/Architecture: iphoneos-arm64/" control
-        make package THEOS_PACKAGE_SCHEME=rootless THEOS_PACKAGE_ARCH=iphoneos-arm64 DEBUG=0 FINALPACKAGE=1 ARCHS="arm64 arm64e" TARGET=iphone:clang:16.5:16.0
+        make package THEOS_PACKAGE_SCHEME=rootless THEOS_PACKAGE_ARCH=iphoneos-arm64 DEBUG=0 FINALPACKAGE=1 ARCHS="arm64 arm64e" TARGET=iphone:clang:16.5:15.0
 
         cp packages/*_iphoneos-arm64.deb artifacts/
 
@@ -74,10 +93,17 @@ jobs:
         export PATH=$THEOS/bin:$PATH
         cd $GITHUB_WORKSPACE
 
+        # full clean rebuild - the THEOS_PACKAGE_INSTALL_PREFIX compile define
+        # changes between schemes and theos does not track flag changes
         make clean
 
+        # rootful jailbreaks (palera1n rootful, checkra1n)
+        # no package scheme = rootful (install prefix /, files at
+        # /Library/MobileSubstrate/... and /Library/PreferenceBundles as
+        # written in the Makefile, unprefixed)
+        # arm64 only: rootful-capable devices predate arm64e (A8-A11)
         sed -i '' "s/^Architecture: .*/Architecture: iphoneos-arm/" control
-        make package THEOS_PACKAGE_ARCH=iphoneos-arm DEBUG=0 FINALPACKAGE=1 ARCHS="arm64" TARGET=iphone:clang:16.5:16.0
+        make package THEOS_PACKAGE_ARCH=iphoneos-arm DEBUG=0 FINALPACKAGE=1 ARCHS="arm64" TARGET=iphone:clang:16.5:15.0
 
         cp packages/*_iphoneos-arm.deb artifacts/
 
@@ -89,8 +115,11 @@ jobs:
 
         make clean
 
+        # real roothide scheme via the module vendored in mod/roothide
+        # (mainline theos only ships a rootless scheme module, so this repo
+        # provides its own; roothide bootstrap is arm64e-only -> ARCHS="arm64e")
         sed -i '' "s/^Architecture: .*/Architecture: iphoneos-arm64e/" control
-        make package THEOS_PACKAGE_SCHEME=roothide THEOS_PACKAGE_ARCH=iphoneos-arm64e THEOS_MODULE_PATH="$GITHUB_WORKSPACE/mod" DEBUG=0 FINALPACKAGE=1 ARCHS="arm64e" TARGET=iphone:clang:16.5:16.0
+        make package THEOS_PACKAGE_SCHEME=roothide THEOS_PACKAGE_ARCH=iphoneos-arm64e THEOS_MODULE_PATH="$GITHUB_WORKSPACE/mod" DEBUG=0 FINALPACKAGE=1 ARCHS="arm64e" TARGET=iphone:clang:16.5:15.0
 
         cp packages/*_iphoneos-arm64e.deb artifacts/
 
@@ -99,6 +128,7 @@ jobs:
         cd $GITHUB_WORKSPACE
         ls -la artifacts/
 
+        # expect exactly 3 debs: rootless / rootful / roothide
         DEB_COUNT=$(ls -1 artifacts/*.deb 2>/dev/null | wc -l | tr -d ' ')
         if [ "$DEB_COUNT" -ne 3 ]; then
           echo "ERROR: expected 3 debs (rootless/rootful/roothide), got $DEB_COUNT"

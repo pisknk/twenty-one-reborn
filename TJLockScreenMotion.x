@@ -1,4 +1,3 @@
-
 #import <UIKit/UIKit.h>
 #import <AVFoundation/AVFoundation.h>
 #import <QuartzCore/QuartzCore.h>
@@ -9,6 +8,7 @@
 #import "TJPrefsStore.h"
 #import "TJModelUtils.h"
 #import "TJMotionArtworkResolver.h"
+#import "TJCatalogMatch.h"
 
 @interface MRUArtworkView : UIControl
 @end
@@ -26,7 +26,7 @@ static BOOL sTJLMScreenBlanked = NO;
 static NSHashTable *sTJLMMotionViews = nil;
 
 static BOOL tj_lmEnabled(void) {
-    return prefBool(@"enabled", YES) && prefBool(@"lockScreenMotionArtwork", YES);
+    return tj_supportsLockScreenCover() && prefBool(@"enabled", YES) && prefBool(@"lockScreenMotionArtwork", YES);
 }
 
 static id tj_lmKVC(id obj, NSString *key) {
@@ -60,7 +60,6 @@ static void tj_lmPublishFullscreen(BOOL on) {
 static void tj_lmRecomputeFullscreen(void);
 
 #pragma mark - Local video cache
-
 
 static NSString *tj_lmCacheDir(void) {
     NSString *base = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject ?: NSTemporaryDirectory();
@@ -201,7 +200,6 @@ static void tj_lmConfigureAudioSessionOnce(void) {
                                                error:nil];
     });
 }
-
 
 @interface TJLockMotionView : UIView
 @property (nonatomic, strong) AVQueuePlayer *player;
@@ -361,7 +359,7 @@ static void tj_lmConfigureAudioSessionOnce(void) {
     if (!tj_lmEnabled()) return NO;
     if (!self.appeared || !self.artworkVisible || !self.window || self.hidden || self.superview.hidden) return NO;
     if (sTJLMScreenBlanked || !sTJLMMusicPlaying) return NO;
-    if ([NSProcessInfo processInfo].isLowPowerModeEnabled) return NO;
+    if ([NSProcessInfo processInfo].isLowPowerModeEnabled && !prefBool(@"motionArtworkLowPower", NO)) return NO;
     return YES;
 }
 
@@ -449,6 +447,8 @@ static void tj_lmLoadResolved(TJLockMotionView *mv, NSString *key, NSURL *url) {
     }
 }
 
+static NSString *sTJLMCatalogTrackKey = nil;
+
 static void tj_lmResolveAndLoad(TJLockMotionView *mv, NSString *key, NSString *songID, NSString *albumID,
                                 NSString *albumTitle, NSString *artist, NSString *title, NSURL *modelURL) {
     if (modelURL) {
@@ -465,6 +465,9 @@ static void tj_lmResolveAndLoad(TJLockMotionView *mv, NSString *key, NSString *s
     }
     __weak TJLockMotionView *weakMV = mv;
     tj_fetchMotionVideoForSongAndAlbum(songID, albumID, albumTitle, artist, title, ^(NSURL *url) {
+        if ([key isEqualToString:sTJLMCatalogTrackKey]) {
+            tj_cmLog(url ? @"  -> video found for album %@" : @"  -> album %@ has no video on its web page", albumID ?: songID);
+        }
         TJLockMotionView *m = weakMV;
         if (!m || ![m.trackKey isEqualToString:key]) return;
         if (!url) {
@@ -483,6 +486,10 @@ static void tj_lmRefreshTrack(MRUArtworkView *artworkView, TJLockMotionView *mv)
     id response = tj_lmKVC(artworkView, @"artwork.response");
     id item = tj_lmKVC(response, @"tracklist.playingItem");
     NSString *key = item ? tj_itemTrackKey(item) : nil;
+    if (key.length > 0 && !tj_extractAdamID(item).length && !tj_extractAlbumAdamID(item).length &&
+        !tj_lmModelVideoURL(item, tj_lmKVC(artworkView, @"artwork"))) {
+        key = nil;
+    }
     if (key.length > 0) {
         if ([key isEqualToString:mv.trackKey]) { [mv updatePlayback]; return; }
         if (!mv.trackKey && CACurrentMediaTime() < mv.retryAfter) return;
@@ -521,6 +528,19 @@ static void tj_lmRefreshTrack(MRUArtworkView *artworkView, TJLockMotionView *mv)
         if (!m.trackKey && CACurrentMediaTime() < m.retryAfter) return;
         m.trackKey = k;
         [m teardown];
+        NSNumber *duration = info[@"kMRMediaRemoteNowPlayingInfoDuration"];
+        if (!songID.length && !albumID.length)
+            tj_cmLog(@"no Apple Music IDs: \"%@\" / %@ / %@ / %@s", title, artist, album, duration);
+        if (!songID.length && !albumID.length && title.length && artist.length &&
+            [duration isKindOfClass:[NSNumber class]] && duration.doubleValue > 0) {
+            tj_matchCatalogTrack(title, artist, album, duration.doubleValue, ^(NSString *sID, NSString *aID) {
+                TJLockMotionView *m2 = weakMV;
+                if (!m2 || ![m2.trackKey isEqualToString:k]) return;
+                sTJLMCatalogTrackKey = k;
+                tj_lmResolveAndLoad(m2, k, sID, aID, album, artist, title, nil);
+            });
+            return;
+        }
         tj_lmResolveAndLoad(m, k, songID, albumID, album, artist, title, nil);
     });
 }
@@ -667,6 +687,7 @@ static void tj_lmObserveState(void) {
     [nc addObserverForName:TJPrefsStoreChangedNotification object:nil
                      queue:[NSOperationQueue mainQueue] usingBlock:^(__unused NSNotification *note) {
         tj_lmForEachMotionView(^(TJLockMotionView *v) { [v.superview setNeedsLayout]; });
+        tj_lmUpdateAll();
     }];
 
     static int blankToken = 0;
@@ -681,6 +702,7 @@ static void tj_lmObserveState(void) {
 %ctor {
     @autoreleasepool {
         if (![[NSProcessInfo processInfo].processName isEqualToString:@"MediaRemoteUI"]) return;
+        if (!tj_supportsLockScreenCover()) return;
         Class bgView = NSClassFromString(kTJLMBackgroundViewClassName);
         Class bgVC = NSClassFromString(@"MediaRemoteUI.CoverSheetBackgroundViewController");
         if (!bgView || !bgVC || !objc_getClass("MRUArtworkView")) {

@@ -34,6 +34,15 @@ void tj_detailSurfaceVCForceChromeTick(UIViewController *vc);
 void tj_listScrollSurfaceDidAttach(UIScrollView *sv);
 void tj_listScrollSurfaceLayoutEnsure(UIScrollView *sv);
 void tj_paintDetailBodyNow(UIViewController *vc, UIColor *listSurface);
+void tj_tintLoadingViews(UIViewController *vc, UIColor *surface);
+UIColor * _Nullable tj_loadingViewSurface(UIView *loadingView);
+void tj_loadingViewDecorate(UIView *loadingView, BOOL on);
+void tj_withTintFade(UIView * _Nullable view, void (^changes)(void));
+
+void tj_abLog(NSString *fmt, ...) NS_FORMAT_FUNCTION(1, 2);
+NSString *tj_abColor(UIColor * _Nullable c, UITraitCollection * _Nullable traits);
+NSString *tj_abDescribeVC(UIViewController * _Nullable vc);
+void tj_abPageOpening(UIViewController *vc, UINavigationController * _Nullable nav, NSString *how);
 
 BOOL tj_collectionViewIsMainVerticalList(UICollectionView *cv);
 void tj_recordTappedArtworkImage(UIImage * _Nullable img);

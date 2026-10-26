@@ -3,6 +3,11 @@
 #import <objc/message.h>
 #import "TJEngine.h"
 #import "TJInternal.h"
+
+@interface TJArtworkImageView : UIImageView
+@end
+@interface TJMusicVideoDetailVC : UIViewController
+@end
 #import "TJNowPlayingImmersive.h"
 #import "TJModelUtils.h"
 #import "TJMotionArtworkResolver.h"
@@ -42,44 +47,48 @@ static TJKeyProbeState sTitleLabelProbe = TJKeyProbeUnknown;
 static TJKeyProbeState sAudioTraitButtonProbe = TJKeyProbeUnknown;
 static TJKeyProbeState sContextButtonProbe = TJKeyProbeUnknown;
 
+static void tj_detailHeaderAdoptComponent(UIView *header, id component, UIViewController *surfaceGate) {
+    objc_setAssociatedObject(header, kTJArtworkKey, component, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(header, kTJArtworkArmedStampKey, @(CACurrentMediaTime()),
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    tj_inspectAndCacheComponentMotionVideo(component);
+
+    NSString *title = surfaceGate.title ?: surfaceGate.navigationItem.title;
+    if (!title && surfaceGate.parentViewController) {
+        title = surfaceGate.parentViewController.title ?: surfaceGate.parentViewController.navigationItem.title;
+    }
+    if (title && title.length > 0) {
+        tj_setLatestActiveAlbumTitle(title);
+        if (tj_latestActiveAlbumMotionVideoURL()) {
+            tj_recordAlbumMotionVideoURL(title, tj_latestActiveAlbumMotionVideoURL());
+        }
+    }
+
+    if (surfaceGate) {
+        id albumObj = nil;
+        @try { albumObj = [(id)surfaceGate valueForKey:@"album"]; } @catch (__unused id e) {}
+        if (!albumObj && surfaceGate.parentViewController) {
+            @try { albumObj = [(id)surfaceGate.parentViewController valueForKey:@"album"]; } @catch (__unused id e) {}
+        }
+        if (albumObj) {
+            NSString *aid = tj_extractAdamID(albumObj);
+            if (aid) {
+                tj_setLatestActiveAlbumAdamID(aid);
+                if (tj_latestActiveAlbumMotionVideoURL()) {
+                    tj_recordAlbumMotionVideoURL(aid, tj_latestActiveAlbumMotionVideoURL());
+                }
+            }
+        }
+    }
+}
+
 %hook _TtC16MusicApplication12DetailHeader
 
 - (void)setArtworkComponent:(id)component {
     %orig;
     UIViewController *surfaceGate = tj_albumSurfaceViewController(self);
     if (component) {
-        objc_setAssociatedObject(self, kTJArtworkKey, component, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        objc_setAssociatedObject(self, kTJArtworkArmedStampKey, @(CACurrentMediaTime()),
-                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        tj_inspectAndCacheComponentMotionVideo(component);
-
-        NSString *title = surfaceGate.title ?: surfaceGate.navigationItem.title;
-        if (!title && surfaceGate.parentViewController) {
-            title = surfaceGate.parentViewController.title ?: surfaceGate.parentViewController.navigationItem.title;
-        }
-        if (title && title.length > 0) {
-            tj_setLatestActiveAlbumTitle(title);
-            if (tj_latestActiveAlbumMotionVideoURL()) {
-                tj_recordAlbumMotionVideoURL(title, tj_latestActiveAlbumMotionVideoURL());
-            }
-        }
-
-        if (surfaceGate) {
-            id albumObj = nil;
-            @try { albumObj = [(id)surfaceGate valueForKey:@"album"]; } @catch (__unused id e) {}
-            if (!albumObj && surfaceGate.parentViewController) {
-                @try { albumObj = [(id)surfaceGate.parentViewController valueForKey:@"album"]; } @catch (__unused id e) {}
-            }
-            if (albumObj) {
-                NSString *aid = tj_extractAdamID(albumObj);
-                if (aid) {
-                    tj_setLatestActiveAlbumAdamID(aid);
-                    if (tj_latestActiveAlbumMotionVideoURL()) {
-                        tj_recordAlbumMotionVideoURL(aid, tj_latestActiveAlbumMotionVideoURL());
-                    }
-                }
-            }
-        }
+        tj_detailHeaderAdoptComponent(self, component, surfaceGate);
     }
     if (!tj_surfaceVCIsAlbumDetailFamily(surfaceGate))
         return;
@@ -127,6 +136,17 @@ static TJKeyProbeState sContextButtonProbe = TJKeyProbeUnknown;
 - (void)layoutSubviews {
     %orig;
     if (!prefBool(@"enabled", YES) || !prefBool(@"albumDetailEnabled", YES)) return;
+    static BOOL hasSetter = NO, checked = NO;
+    if (!checked) {
+        checked = YES;
+        hasSetter = [%c(_TtC16MusicApplication12DetailHeader) instancesRespondToSelector:@selector(setArtworkComponent:)];
+    }
+    if (!hasSetter && !objc_getAssociatedObject(self, kTJArtworkKey) &&
+        [self respondsToSelector:NSSelectorFromString(@"artworkComponent")]) {
+        id component = nil;
+        @try { component = [(id)self valueForKey:@"artworkComponent"]; } @catch (__unused id e) {}
+        if (component) tj_detailHeaderAdoptComponent(self, component, tj_albumSurfaceViewController(self));
+    }
     UIViewController *surfaceVC = tj_albumSurfaceViewController(self);
     if (!tj_surfaceVCIsAlbumDetailFamily(surfaceVC)) return;
     BOOL immersivePage = surfaceVC && surfaceVC.view &&
@@ -261,17 +281,22 @@ static TJKeyProbeState sContextButtonProbe = TJKeyProbeUnknown;
     _albumDetailListSurfaceColor = listSurface;
     tj_setThemeOwnerVC(surfaceVCForTint);
 
-    self.backgroundColor = [UIColor clearColor];
-    tintAlbumDetailHierarchy(self, listSurface);
-
     objc_setAssociatedObject(self, kTJCachedDominantKey, dominant, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 
     UIViewController *vc = surfaceVCForTint;
-    if (vc) {
-        tj_paintDetailBodyNow(vc, listSurface);
-        applyAlbumSurfaceTint(vc, dominant, fg);
-        tj_maybeScheduleListBootstrapRetries(vc);
-    }
+    BOOL firstTint = vc && !objc_getAssociatedObject(vc, kTJTintedKey);
+    tj_abLog(@"header tint (%@, %@): dom=%@ surface=%@; %@", fromMusicPipeline ? @"Music's colour" : @"from the artwork image",
+             firstTint ? @"page's first tint" : @"page already tinted", tj_abColor(dominant, nil), tj_abColor(listSurface, nil),
+             tj_abDescribeVC(vc));
+    tj_withTintFade(firstTint && vc.isViewLoaded ? vc.view : nil, ^{
+        self.backgroundColor = [UIColor clearColor];
+        tintAlbumDetailHierarchy(self, listSurface);
+        if (vc) {
+            tj_paintDetailBodyNow(vc, listSurface);
+            applyAlbumSurfaceTint(vc, dominant, fg);
+        }
+    });
+    if (vc) tj_maybeScheduleListBootstrapRetries(vc);
 
     objc_setAssociatedObject(self, kTJTintedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     if (fromMusicPipeline) {
@@ -286,7 +311,9 @@ static TJKeyProbeState sContextButtonProbe = TJKeyProbeUnknown;
 
 %end
 
-%hook MusicArtworkComponentImageView
+%group ArtworkImage
+
+%hook TJArtworkImageView
 
 - (void)setImage:(UIImage *)image {
     %orig;
@@ -383,6 +410,8 @@ static TJKeyProbeState sContextButtonProbe = TJKeyProbeUnknown;
 
 %end
 
+%end
+
 static void tj_detailVCViewWillAppear(UIViewController *vc) {
     tj_prepareDetailVCTintOnWillAppear(vc);
 }
@@ -468,7 +497,9 @@ static void tj_detailVCViewDidDisappear(UIViewController *vc) {
 
 %end
 
-%hook _TtC16MusicApplication30MusicVideoDetailViewController
+%group MusicVideoPage
+
+%hook TJMusicVideoDetailVC
 
 - (void)viewWillAppear:(BOOL)animated {
     tj_detailVCViewWillAppear((UIViewController *)self);
@@ -486,6 +517,8 @@ static void tj_detailVCViewDidDisappear(UIViewController *vc) {
     %orig;
     tj_detailVCViewDidDisappear((UIViewController *)self);
 }
+
+%end
 
 %end
 
@@ -687,11 +720,36 @@ static void tj_paintRowCellLayoutSubviews(UIView *cell, UIView *contentView) {
 
 %end
 
+%hook _TtC16MusicApplication11LoadingView
+
+- (void)setBackgroundColor:(UIColor *)color {
+    UIColor *surface = tj_loadingViewSurface((UIView *)self);
+    %orig(surface ?: color);
+}
+
+- (void)didMoveToWindow {
+    %orig;
+    UIView *view = (UIView *)self;
+    if (!view.window) return;
+    UIColor *surface = tj_loadingViewSurface(view);
+    if (surface && ![view.backgroundColor isEqual:surface]) view.backgroundColor = surface;
+    tj_loadingViewDecorate(view, surface != nil);
+}
+
+- (void)layoutSubviews {
+    %orig;
+    UIView *view = (UIView *)self;
+    tj_loadingViewDecorate(view, view.window && tj_loadingViewSurface(view) != nil);
+}
+
+%end
+
 %hook UINavigationController
 
 - (void)pushViewController:(UIViewController *)viewController animated:(BOOL)animated {
     if (viewController && prefBool(@"enabled", YES) && prefBool(@"albumDetailEnabled", YES) &&
         tj_surfaceVCIsAlbumDetailFamily(viewController)) {
+        tj_abPageOpening(viewController, self, @"push");
         tj_prepareDetailVCTintBeforePush(self, viewController);
     }
     %orig;
@@ -1414,3 +1472,11 @@ static UIView * _Nullable tj_findAudioTraitView(UIViewController * _Nullable vc)
 }
 
 %end
+
+%ctor {
+    %init;
+    Class artwork = objc_getClass("MusicArtworkComponentImageView") ?: objc_getClass("_TtC16MusicApplication25ArtworkComponentImageView");
+    if (artwork) %init(ArtworkImage, TJArtworkImageView = artwork);
+    Class videoPage = objc_getClass("_TtC16MusicApplication30MusicVideoDetailViewController") ?: objc_getClass("_TtC16MusicApplication32JSMusicVideoDetailViewController");
+    if (videoPage) %init(MusicVideoPage, TJMusicVideoDetailVC = videoPage);
+}

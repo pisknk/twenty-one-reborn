@@ -57,7 +57,8 @@ static NSDictionary *buildPrefsSnapshot(void) {
 
     NSArray *standardKeys = @[
         @"enabled", @"albumDetailEnabled", @"albumSaturation", @"albumBrightness",
-        @"immersiveNowPlaying", @"immersiveMotionArtwork",
+        @"immersiveNowPlaying", @"immersiveMotionArtwork", @"lockScreenMotionArtwork",
+        @"lockScreenHideClock", @"lockScreenClockMode", @"motionArtworkLowPower", @"artistLogos", @"artistPageColors", @"tintFadeAnimation",
         @"lastFmEnabled", @"lastFmShowBadge", @"lastFmNowPlayingEnabled",
         @"lastFmThreshold", @"lastFmBlacklistedArtists", @"lastFmBlacklistedAlbums",
         @"lastFmSessionKey", @"lastFmUsername", @"blacklistFormat"
@@ -178,4 +179,22 @@ void prefSetObject(NSString *key, id _Nullable value) {
     dispatch_async(dispatch_get_main_queue(), ^{
         [[NSNotificationCenter defaultCenter] postNotificationName:TJPrefsStoreChangedNotification object:nil];
     });
+}
+
+BOOL tj_iOSAtLeast(NSInteger major) {
+    static NSInteger cachedMajor = 0;
+    if (cachedMajor == 0) cachedMajor = [NSProcessInfo processInfo].operatingSystemVersion.majorVersion;
+    return cachedMajor >= major;
+}
+
+BOOL tj_supportsLockScreenCover(void) {
+    return tj_iOSAtLeast(16);
+}
+
+BOOL tj_supportsLockClock(void) {
+    return tj_iOSAtLeast(16);
+}
+
+BOOL tj_debugLoggingEnabled(void) {
+    return !tj_iOSAtLeast(16);
 }

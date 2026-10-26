@@ -1,4 +1,3 @@
-
 #import <UIKit/UIKit.h>
 #import <QuartzCore/QuartzCore.h>
 #import <notify.h>
@@ -141,8 +140,18 @@ static NSUInteger tj_lcRestoreWidgets(void) {
 
 #pragma mark - Layout
 
+static NSString *tj_lcMode(void) {
+    NSString *mode = prefString(@"lockScreenClockMode", nil);
+    if ([mode isEqualToString:@"compact"] || [mode isEqualToString:@"hidden"] || [mode isEqualToString:@"normal"]) return mode;
+    return prefBool(@"lockScreenHideClock", YES) ? @"compact" : @"normal";
+}
+
 static BOOL tj_lcShouldCompact(void) {
-    return prefBool(@"enabled", YES) && sTJLCFullscreen;
+    return tj_supportsLockClock() && prefBool(@"enabled", YES) && sTJLCFullscreen && ![tj_lcMode() isEqualToString:@"normal"];
+}
+
+static BOOL tj_lcHideAll(void) {
+    return [tj_lcMode() isEqualToString:@"hidden"];
 }
 
 @interface TJLCRowLabel : UILabel
@@ -271,8 +280,10 @@ static void tj_lcApply(UIView *displayView, BOOL animated) {
         if (!dateView.isHidden && dateLabel) tj_lcMask(dateLabel);
 
         NSArray<UIView *> *widgets = f.widgets;
+        CGFloat rowAlpha = tj_lcHideAll() ? 0.0 : 1.0;
+        if (row.alpha != rowAlpha && !created) animated = YES;
         void (^apply)(void) = ^{
-            row.alpha = 1.0;
+            row.alpha = rowAlpha;
             tj_lcHideWidgets(widgets);
         };
         if (animated || created) [UIView animateWithDuration:0.3 animations:apply];
@@ -320,6 +331,7 @@ static void tj_lcApplyAll(BOOL animated) {
 %ctor {
     @autoreleasepool {
         if (![[NSProcessInfo processInfo].processName isEqualToString:@"SpringBoard"]) return;
+        if (!tj_supportsLockClock()) return;
         if (!objc_getClass("CSProminentDisplayView")) return;
         sTJLCDisplayViews = [NSHashTable weakObjectsHashTable];
 

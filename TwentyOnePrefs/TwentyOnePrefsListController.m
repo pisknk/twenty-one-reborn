@@ -204,13 +204,128 @@ static void killMusicApp(void) {
     }
 }
 
+- (NSString *)tj_plistName {
+    return @"Root";
+}
+
 - (NSMutableArray *)specifiers {
     if (!_specifiers) {
-        _specifiers = [self loadSpecifiersFromPlistName:@"Root" target:self];
+        _specifiers = [self loadSpecifiersFromPlistName:[self tj_plistName] target:self];
     }
     [self syncExistingPreferences];
     [self updateAuthButtonSpecifier];
+    [self updateVersionFooter];
+    [self removeUnsupportedSpecifiers];
     return _specifiers;
+}
+
+- (void)removeUnsupportedSpecifiers {
+    NSMutableArray *gone = [NSMutableArray array];
+    for (PSSpecifier *spec in _specifiers) {
+        NSString *key = [spec propertyForKey:@"key"];
+        NSString *specId = [spec propertyForKey:@"id"];
+        if (!tj_supportsLockScreenCover() && [key isEqualToString:@"lockScreenMotionArtwork"]) [gone addObject:spec];
+        if (!tj_supportsLockClock() && ([specId isEqualToString:@"lockScreenGroup"] || [key isEqualToString:@"lockScreenClockMode"]))
+            [gone addObject:spec];
+    }
+    if (gone.count) [_specifiers removeObjectsInArray:gone];
+}
+
+static NSString *tj_installedVersion(void) {
+    static NSString *version;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        for (NSString *path in @[@"/var/jb/var/lib/dpkg/status", @"/var/lib/dpkg/status"]) {
+            NSString *status = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil];
+            if (!status) continue;
+            for (NSString *block in [status componentsSeparatedByString:@"\n\n"]) {
+                if (![block hasPrefix:@"Package: com.pisknk.twentyone\n"]) continue;
+                for (NSString *line in [block componentsSeparatedByString:@"\n"]) {
+                    if ([line hasPrefix:@"Version: "]) version = [line substringFromIndex:9];
+                }
+                break;
+            }
+            if (version.length) break;
+        }
+        if (!version.length) {
+            version = [[NSBundle bundleForClass:[TwentyOnePrefsListController class]]
+                          objectForInfoDictionaryKey:@"CFBundleShortVersionString"];
+        }
+    });
+    return version;
+}
+
+- (void)updateVersionFooter {
+    for (PSSpecifier *spec in _specifiers) {
+        if (![[spec propertyForKey:@"id"] isEqualToString:@"versionGroup"]) continue;
+        NSString *version = tj_installedVersion();
+        [spec setProperty:(version.length ? [NSString stringWithFormat:@"TwentyOne %@", version] : @"TwentyOne")
+                   forKey:@"footerText"];
+        break;
+    }
+}
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:@"Restart Music"
+                                                                              style:UIBarButtonItemStylePlain
+                                                                             target:self
+                                                                             action:@selector(restartMusicAppAction:)];
+    if ([self tj_showsHeader]) self.navigationItem.title = @"";
+}
+
+- (BOOL)tj_showsHeader {
+    return YES;
+}
+
+- (UIView *)tj_headerViewForWidth:(CGFloat)width {
+    NSBundle *bundle = [NSBundle bundleForClass:[TwentyOnePrefsListController class]];
+    UIImage *logo = [UIImage imageNamed:@"logo" inBundle:bundle compatibleWithTraitCollection:nil]
+                 ?: [UIImage imageNamed:@"icon" inBundle:bundle compatibleWithTraitCollection:nil];
+    const CGFloat logoSize = 96.0, top = 24.0, bottom = 28.0;
+
+    UIView *header = [[UIView alloc] initWithFrame:CGRectMake(0, 0, width, 0)];
+
+    UIImageView *iv = [[UIImageView alloc] initWithImage:logo];
+    iv.contentMode = UIViewContentModeScaleAspectFill;
+    iv.clipsToBounds = YES;
+    iv.layer.cornerRadius = logoSize * 0.225;
+    iv.layer.cornerCurve = kCACornerCurveContinuous;
+    iv.frame = CGRectMake(round((width - logoSize) / 2.0), top, logoSize, logoSize);
+    [header addSubview:iv];
+
+    UILabel *name = [UILabel new];
+    name.text = @"TwentyOne";
+    name.font = [UIFont systemFontOfSize:34.0 weight:UIFontWeightBold];
+    name.textColor = UIColor.labelColor;
+    name.textAlignment = NSTextAlignmentCenter;
+    [name sizeToFit];
+    name.frame = CGRectMake(0, CGRectGetMaxY(iv.frame) + 14.0, width, ceil(name.bounds.size.height));
+    [header addSubview:name];
+
+    UILabel *by = [UILabel new];
+    by.text = @"by pisknk";
+    by.font = [UIFont systemFontOfSize:20.0 weight:UIFontWeightRegular];
+    by.textColor = UIColor.secondaryLabelColor;
+    by.textAlignment = NSTextAlignmentCenter;
+    [by sizeToFit];
+    by.frame = CGRectMake(0, CGRectGetMaxY(name.frame) + 2.0, width, ceil(by.bounds.size.height));
+    [header addSubview:by];
+
+    CGRect f = header.frame;
+    f.size.height = CGRectGetMaxY(by.frame) + bottom;
+    header.frame = f;
+    return header;
+}
+
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    if (![self tj_showsHeader] || ![self respondsToSelector:@selector(table)]) return;
+    UITableView *tbl = ((id (*)(id, SEL))objc_msgSend)(self, @selector(table));
+    if (![tbl isKindOfClass:[UITableView class]]) return;
+    CGFloat width = tbl.bounds.size.width;
+    if (width < 1 || (tbl.tableHeaderView && fabs(tbl.tableHeaderView.bounds.size.width - width) < 0.5)) return;
+    tbl.tableHeaderView = [self tj_headerViewForWidth:width];
 }
 
 - (void)restartMusicAppAction:(id)sender {
@@ -306,6 +421,9 @@ static void killMusicApp(void) {
             }
             cell.textLabel.attributedText = attr;
         }
+    } else if ([specId isEqualToString:@"lastFmLink"]) {
+        NSString *username = prefString(@"lastFmUsername", nil);
+        cell.detailTextLabel.text = username.length > 0 ? [NSString stringWithFormat:@"@%@", username] : @"";
     } else if ([specId isEqualToString:@"blacklistArtistsLink"]) {
         NSUInteger count = tj_blacklistEntries(prefString(@"lastFmBlacklistedArtists", nil)).count;
         cell.detailTextLabel.text = count > 0 ? [NSString stringWithFormat:@"%lu", (unsigned long)count] : @"";
@@ -505,6 +623,27 @@ static void killMusicApp(void) {
                                                             preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
     [self presentViewController:alert animated:YES completion:nil];
+}
+
+@end
+
+@interface TwentyOneLastFmListController : TwentyOnePrefsListController
+@end
+
+@implementation TwentyOneLastFmListController
+
+- (NSString *)tj_plistName {
+    return @"LastFm";
+}
+
+- (BOOL)tj_showsHeader {
+    return NO;
+}
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.navigationItem.rightBarButtonItem = nil;
+    self.navigationItem.title = @"Last.fm";
 }
 
 @end

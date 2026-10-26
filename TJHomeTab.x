@@ -2,7 +2,6 @@
 #import <objc/runtime.h>
 #import "TJPrefsStore.h"
 
-
 static void *kTJHomeTabItemKey = &kTJHomeTabItemKey;
 
 static NSString *const kTJHomeTabTitle = @"Home";

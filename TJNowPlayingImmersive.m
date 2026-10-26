@@ -48,7 +48,7 @@ static BOOL tj_musicIsForeground(UIView * _Nullable container) {
 
 BOOL tj_motionArtworkShouldPlay(UIView * _Nullable contentView) {
     if (!prefBool(@"enabled", YES) || !prefBool(@"immersiveMotionArtwork", YES)) return NO;
-    if ([NSProcessInfo processInfo].isLowPowerModeEnabled) return NO;
+    if ([NSProcessInfo processInfo].isLowPowerModeEnabled && !prefBool(@"motionArtworkLowPower", NO)) return NO;
     if (!sIsMusicPlayingForMotion) return NO;
     UIView *container = contentView ?: sActiveFullScreenArtworkContainer;
     if (!container || !container.window || container.isHidden || container.alpha <= 0.01f) return NO;
@@ -116,7 +116,7 @@ static void tj_ensureMotionPlaybackObserverRegistered(void) {
     [[NSNotificationCenter defaultCenter] addObserverForName:NSProcessInfoPowerStateDidChangeNotification
                                                       object:nil queue:[NSOperationQueue mainQueue]
                                                   usingBlock:^(NSNotification *note) {
-        if ([NSProcessInfo processInfo].isLowPowerModeEnabled) {
+        if ([NSProcessInfo processInfo].isLowPowerModeEnabled && !prefBool(@"motionArtworkLowPower", NO)) {
             tj_pauseAllMotionArtwork();
         }
     }];

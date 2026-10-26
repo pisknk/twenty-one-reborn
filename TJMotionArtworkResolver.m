@@ -1,5 +1,6 @@
 #import "TJMotionArtworkResolver.h"
 #import "TJModelUtils.h"
+#import "TJCatalogAPI.h"
 #import <objc/runtime.h>
 #import <objc/message.h>
 
@@ -320,6 +321,21 @@ void tj_fetchMotionVideoForSongAndAlbum(NSString * _Nullable songID,
         if (completion) dispatch_async(dispatch_get_main_queue(), ^{ completion(nil); });
     };
 
+    void (^finishWithMaster)(NSURL *, NSString *) = ^(NSURL *foundMasterURL, NSString *resolvedAlbumID) {
+        tj_resolveOptimalVariantURL(foundMasterURL, ^(NSURL * _Nullable optimalURL) {
+            NSURL *finalURL = optimalURL ?: foundMasterURL;
+            if (songID) tj_recordAlbumMotionVideoURL(songID, finalURL);
+            if (albumID) tj_recordAlbumMotionVideoURL(albumID, finalURL);
+            if (resolvedAlbumID) tj_recordAlbumMotionVideoURL(resolvedAlbumID, finalURL);
+            if (albumCompoundKey) tj_recordAlbumMotionVideoURL(albumCompoundKey, finalURL);
+            if (songCompoundKey) tj_recordAlbumMotionVideoURL(songCompoundKey, finalURL);
+
+            if (completion) {
+                dispatch_async(dispatch_get_main_queue(), ^{ completion(finalURL); });
+            }
+        });
+    };
+
     __block void (^fetchAlbumHTMLDirectly)(NSString *) = nil;
     __block void (^performITunesSearchFallback)(void) = nil;
 
@@ -354,20 +370,8 @@ void tj_fetchMotionVideoForSongAndAlbum(NSString * _Nullable songID,
             return;
         }
 
-
         if (foundMasterURL) {
-            tj_resolveOptimalVariantURL(foundMasterURL, ^(NSURL * _Nullable optimalURL) {
-                NSURL *finalURL = optimalURL ?: foundMasterURL;
-                if (songID) tj_recordAlbumMotionVideoURL(songID, finalURL);
-                if (albumID) tj_recordAlbumMotionVideoURL(albumID, finalURL);
-                if (resolvedAlbumID) tj_recordAlbumMotionVideoURL(resolvedAlbumID, finalURL);
-                if (albumCompoundKey) tj_recordAlbumMotionVideoURL(albumCompoundKey, finalURL);
-                if (songCompoundKey) tj_recordAlbumMotionVideoURL(songCompoundKey, finalURL);
-
-                if (completion) {
-                    dispatch_async(dispatch_get_main_queue(), ^{ completion(finalURL); });
-                }
-            });
+            finishWithMaster(foundMasterURL, resolvedAlbumID);
             return;
         }
 
@@ -486,42 +490,55 @@ void tj_fetchMotionVideoForSongAndAlbum(NSString * _Nullable songID,
         [searchTask resume];
     };
 
-    if (albumID && albumID.length > 0 && tj_isNumericAdamID(albumID)) {
-        fetchAlbumHTMLDirectly(albumID);
-        return;
-    }
+    void (^startWebLookup)(void) = ^{
+        if (albumID && albumID.length > 0 && tj_isNumericAdamID(albumID)) {
+            fetchAlbumHTMLDirectly(albumID);
+            return;
+        }
 
-    if (songID && songID.length > 0 && tj_isNumericAdamID(songID)) {
-        NSString *lookupURLStr = [NSString stringWithFormat:@"https://itunes.apple.com/lookup?id=%@", songID];
-        NSMutableURLRequest *lookupReq = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:lookupURLStr]];
-        [lookupReq setTimeoutInterval:3.0];
+        if (songID && songID.length > 0 && tj_isNumericAdamID(songID)) {
+            NSString *lookupURLStr = [NSString stringWithFormat:@"https://itunes.apple.com/lookup?id=%@", songID];
+            NSMutableURLRequest *lookupReq = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:lookupURLStr]];
+            [lookupReq setTimeoutInterval:3.0];
 
-        NSURLSessionDataTask *lookupTask = [[NSURLSession sharedSession] dataTaskWithRequest:lookupReq completionHandler:^(NSData * _Nullable lData, NSURLResponse * _Nullable lResp, NSError * _Nullable lErr) {
-            NSString *foundColId = nil;
-            if (lData && !lErr) {
-                @try {
-                    NSDictionary *json = [NSJSONSerialization JSONObjectWithData:lData options:0 error:nil];
-                    NSArray *results = [json isKindOfClass:[NSDictionary class]] ? json[@"results"] : nil;
-                    if ([results isKindOfClass:[NSArray class]] && results.count > 0) {
-                        NSDictionary *first = [results firstObject];
-                        id col = first[@"collectionId"];
-                        if (col) {
-                            foundColId = [NSString stringWithFormat:@"%@", col];
+            NSURLSessionDataTask *lookupTask = [[NSURLSession sharedSession] dataTaskWithRequest:lookupReq completionHandler:^(NSData * _Nullable lData, NSURLResponse * _Nullable lResp, NSError * _Nullable lErr) {
+                NSString *foundColId = nil;
+                if (lData && !lErr) {
+                    @try {
+                        NSDictionary *json = [NSJSONSerialization JSONObjectWithData:lData options:0 error:nil];
+                        NSArray *results = [json isKindOfClass:[NSDictionary class]] ? json[@"results"] : nil;
+                        if ([results isKindOfClass:[NSArray class]] && results.count > 0) {
+                            NSDictionary *first = [results firstObject];
+                            id col = first[@"collectionId"];
+                            if (col) {
+                                foundColId = [NSString stringWithFormat:@"%@", col];
+                            }
                         }
-                    }
-                } @catch (__unused id e) {}
-            }
+                    } @catch (__unused id e) {}
+                }
 
-            if (foundColId && foundColId.length > 0) {
-                fetchAlbumHTMLDirectly(foundColId);
-                return;
-            }
+                if (foundColId && foundColId.length > 0) {
+                    fetchAlbumHTMLDirectly(foundColId);
+                    return;
+                }
 
-            performITunesSearchFallback();
-        }];
-        [lookupTask resume];
+                performITunesSearchFallback();
+            }];
+            [lookupTask resume];
+            return;
+        }
+
+        performITunesSearchFallback();
+    };
+
+    NSString *apiAlbum = (albumID.length && tj_isNumericAdamID(albumID)) ? albumID : nil;
+    NSString *apiSong = (songID.length && tj_isNumericAdamID(songID)) ? songID : nil;
+    if (apiAlbum || apiSong) {
+        tj_amEditorialVideo(apiAlbum, apiSong, ^(NSURL *masterURL, NSString *foundAlbumID) {
+            if (masterURL) finishWithMaster(masterURL, foundAlbumID);
+            else startWebLookup();
+        });
         return;
     }
-
-    performITunesSearchFallback();
+    startWebLookup();
 }
