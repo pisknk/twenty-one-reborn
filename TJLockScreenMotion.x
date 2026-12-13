@@ -217,6 +217,11 @@ static void tj_lmConfigureAudioSessionOnce(void) {
 @property (nonatomic, strong) CAGradientLayer *fadeMask;
 @property (nonatomic, assign) BOOL artworkVisible;
 @property (nonatomic, assign) BOOL handledReady;
+@property (nonatomic, strong) AVPlayerLayer *reflectionLayer;
+@property (nonatomic, strong) UIVisualEffectView *reflectionBlur;
+@property (nonatomic, strong) CAGradientLayer *reflectionBlurMask;
+@property (nonatomic, assign) CGSize videoSize;
+- (void)layoutVideoLayers;
 - (void)applyCoverVisibilityAnimated:(BOOL)animated;
 - (void)loadVideoURL:(NSURL *)url;
 - (void)startPlayerWithURL:(NSURL *)playURL remote:(NSURL *)url;
@@ -243,6 +248,22 @@ static void tj_lmConfigureAudioSessionOnce(void) {
         mask.frame = self.bounds;
         self.layer.mask = mask;
         self.fadeMask = mask;
+
+        // Square covers are drawn lower with a blurred mirror above them (like the stock
+        // iOS 26 still-artwork reflection), so the clock doesn't sit on top of the art.
+        UIVisualEffectView *blur = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleDark]];
+        blur.userInteractionEnabled = NO;
+        blur.hidden = YES;
+        CAGradientLayer *blurMask = [CAGradientLayer layer];
+        blurMask.colors = @[(id)[UIColor whiteColor].CGColor, (id)[UIColor whiteColor].CGColor,
+                            (id)[[UIColor whiteColor] colorWithAlphaComponent:0.0f].CGColor];
+        blurMask.locations = @[@0.0f, @0.75f, @1.0f];
+        blurMask.startPoint = CGPointMake(0.5f, 0.0f);
+        blurMask.endPoint = CGPointMake(0.5f, 1.0f);
+        blur.layer.mask = blurMask;
+        [self addSubview:blur];
+        self.reflectionBlur = blur;
+        self.reflectionBlurMask = blurMask;
     }
     return self;
 }
@@ -279,11 +300,21 @@ static void tj_lmConfigureAudioSessionOnce(void) {
     layer.videoGravity = AVLayerVideoGravityResizeAspectFill;
     layer.frame = self.bounds;
     layer.opacity = 0.0f;
-    [self.layer addSublayer:layer];
+
+    AVPlayerLayer *reflection = [AVPlayerLayer playerLayerWithPlayer:player];
+    reflection.videoGravity = AVLayerVideoGravityResizeAspectFill;
+    reflection.opacity = 0.0f;
+    reflection.hidden = YES;
+
+    [self.layer insertSublayer:reflection below:self.reflectionBlur.layer];
+    [self.layer insertSublayer:layer below:self.reflectionBlur.layer];
 
     self.player = player;
     self.looper = looper;
     self.playerLayer = layer;
+    self.reflectionLayer = reflection;
+    self.videoSize = CGSizeZero;
+    [self layoutVideoLayers];
 
     @try {
         [layer addObserver:self forKeyPath:@"readyForDisplay" options:NSKeyValueObservingOptionNew context:NULL];
@@ -299,7 +330,15 @@ static void tj_lmConfigureAudioSessionOnce(void) {
         if (object == self.playerLayer && [keyPath isEqualToString:@"readyForDisplay"] && self.playerLayer.isReadyForDisplay) {
             if (self.handledReady) return;
             self.handledReady = YES;
+            CGSize size = self.player.currentItem.presentationSize;
+            if (size.width <= 0 || size.height <= 0) {
+                CGRect r = self.playerLayer.videoRect;
+                size = r.size;
+            }
+            self.videoSize = size;
+            [self layoutVideoLayers];
             self.playerLayer.opacity = 1.0f;
+            self.reflectionLayer.opacity = 1.0f;
             self.showingVideo = YES;
             [self applyCoverVisibilityAnimated:YES];
             [self updatePlayback];
@@ -316,10 +355,14 @@ static void tj_lmConfigureAudioSessionOnce(void) {
     [self.player pause];
     [self.player removeAllItems];
     [self.playerLayer removeFromSuperlayer];
+    [self.reflectionLayer removeFromSuperlayer];
     self.looper = nil;
     self.player = nil;
     self.playerLayer = nil;
+    self.reflectionLayer = nil;
+    self.videoSize = CGSizeZero;
     self.videoURL = nil;
+    [self layoutVideoLayers];
     if (self.showingVideo) {
         self.showingVideo = NO;
         [self applyCoverVisibilityAnimated:YES];
@@ -372,20 +415,50 @@ static void tj_lmConfigureAudioSessionOnce(void) {
     }
 }
 
+- (void)layoutVideoLayers {
+    CGRect b = self.bounds;
+    CGFloat w = b.size.width, h = b.size.height;
+    CGSize vs = self.videoSize;
+    // Square-ish video (motionDetailSquare / 1x1) in a portrait area with room above it.
+    BOOL square = self.playerLayer && vs.width > 0 && vs.height > 0 &&
+                  (vs.width / vs.height) >= 0.9 && w > 0 && (h - w) >= 40.0f;
+
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    self.fadeMask.frame = b;
+    if (square) {
+        CGFloat side = w;
+        CGFloat top = floor(h - side);
+        self.playerLayer.transform = CATransform3DIdentity;
+        self.playerLayer.frame = CGRectMake(0, top, side, side);
+
+        self.reflectionLayer.hidden = NO;
+        self.reflectionLayer.transform = CATransform3DIdentity;
+        self.reflectionLayer.bounds = CGRectMake(0, 0, side, side);
+        self.reflectionLayer.position = CGPointMake(side / 2.0f, top - side / 2.0f);
+        self.reflectionLayer.transform = CATransform3DMakeScale(1.0f, -1.0f, 1.0f);
+
+        self.reflectionBlur.frame = CGRectMake(0, 0, w, top);
+        self.reflectionBlurMask.frame = self.reflectionBlur.bounds;
+        self.reflectionBlur.hidden = NO;
+
+        // Fade only the bottom of the square itself instead of a third of it.
+        self.fadeMask.locations = @[@0.0f, @((top + side * 0.82f) / h), @((top + side * 0.94f) / h), @1.0f];
+    } else {
+        if (self.playerLayer) {
+            self.playerLayer.transform = CATransform3DIdentity;
+            self.playerLayer.frame = b;
+        }
+        self.reflectionLayer.hidden = YES;
+        self.reflectionBlur.hidden = YES;
+        self.fadeMask.locations = @[@0.0f, @0.72f, @0.90f, @1.0f];
+    }
+    [CATransaction commit];
+}
+
 - (void)layoutSubviews {
     [super layoutSubviews];
-    if (self.playerLayer && !CGRectEqualToRect(self.playerLayer.frame, self.bounds)) {
-        [CATransaction begin];
-        [CATransaction setDisableActions:YES];
-        self.playerLayer.frame = self.bounds;
-        [CATransaction commit];
-    }
-    if (!CGRectEqualToRect(self.fadeMask.frame, self.bounds)) {
-        [CATransaction begin];
-        [CATransaction setDisableActions:YES];
-        self.fadeMask.frame = self.bounds;
-        [CATransaction commit];
-    }
+    [self layoutVideoLayers];
 }
 
 - (void)didMoveToWindow {
